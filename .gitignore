@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+_build/
+_release/
+dist/
+*.zip
+*.zipmod

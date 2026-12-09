@@ -1,0 +1,7 @@
+KK Accessory and Hair Fixer 1.0
+Use this tool when a missing Renderer reference leaves a KK accessory or an accessory-slot hairpiece on the ground.
+
+1. Extract the tool. Drag one or more .zipmod files onto the KK修复饰品头发落地.exe icon.
+2. Look beside the original file for the Chinese report ending in _修复报告.txt. If the tool can identify the missing reference, it also saves a repaired copy such as Hair_修复版_Fixed.zipmod. If the name is taken, it adds _2, _3, and so on.
+3. A report alone means the tool found no matching issue or the Renderer needs a manual check.
+4. The original and repaired copies share a mod GUID. Move the original outside the mods folder for safekeeping and enable only one repaired copy. Fully restart KK or Studio and check that the accessory follows the character.
