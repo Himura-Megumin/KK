@@ -1,4 +1,4 @@
-KK Accessory and Hair Fixer 1.0
+KK Accessory and Hair Fixer 1.1
 Use this tool when a missing Renderer reference leaves a KK accessory or an accessory-slot hairpiece on the ground.
 
 1. Extract the tool. Drag one or more .zipmod files onto the KK修复饰品头发落地.exe icon.

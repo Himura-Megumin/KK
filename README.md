@@ -1,6 +1,6 @@
-# KK修复饰品头发落地 1.0
+# KK修复饰品头发落地 1.1
 
-一个免费的 Windows 小工具，用于检查 Koikatsu `.zipmod` 中 `ChaAccessoryComponent.rendNormal` 的空 Renderer 引用，并在能从该饰品自身层级明确找到 MeshRenderer 时生成修复副本。
+一个免费的 Windows 小工具，用于修复 Koikatsu `.zipmod` 中能明确匹配的空 Renderer 引用，并清理根骨骼引用明确为空的 DynamicBone。
 
 Windows 版可从 [GitHub Releases](https://github.com/Himura-Megumin/KK/releases) 下载。使用说明提供[中文](manuals/zh-CN_使用说明.txt)、[English](manuals/en_English_Instructions.txt)、[日本語](manuals/ja_日本語_使い方.txt)、[한국어](manuals/ko_한국어_사용법.txt)和[Русский](manuals/ru_Русский_Инструкция.txt)。
 
@@ -13,12 +13,13 @@ Windows 版可从 [GitHub Releases](https://github.com/Himura-Megumin/KK/release
 
 原包不会被覆盖，工具只处理拖入的文件，在输入文件旁保存结果。修复包保留原 MOD GUID，因此不能与原包同时启用。
 
-## 1.0 修复范围
+## 修复范围
 
-- 仅处理脚本名为 `ChaAccessoryComponent` 的对象。
+- Renderer 修复仅处理脚本名为 `ChaAccessoryComponent` 的对象。
 - `rendNormal` 列表含空引用时，沿该组件所在 GameObject 的 Transform 子层级查找 MeshRenderer 和 SkinnedMeshRenderer。
 - 只有当前组件的已有引用都属于该子层级、且子层级没有嵌套的 `ChaAccessoryComponent` 时，且仅有一个未分配的候选、rendAlpha 与 rendHair 为空时，才补入该引用。
-- 无法判断归属、存在外部引用、候选数量不唯一或 UnityBundle 读取失败时，停止生成修复包并写出诊断报告。
+- Renderer 归属不明确时，把原因写入报告。若同时有可独立清理的空根 DynamicBone，仍可生成仅清理骨骼的副本。UnityBundle 读取或写回校验失败时整包停止。
+- 1.1 只摘除并禁用已挂载、脚本身份可确认、`m_Root` 明确为 `(FileID=0, PathID=0)` 的 DynamicBone。保留有根、跨文件或状态无法确定的骨骼以及所有植入组件和碰撞体。对产物复扫时，已摘除组件不会再计入清理。
 
 它不能诊断所有饰品掉地原因，也不保证其他结构或其他类型问题可以自动修复。修复候选需由用户在 KK/Studio 中实测。
 

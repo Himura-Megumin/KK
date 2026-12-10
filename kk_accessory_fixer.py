@@ -11,7 +11,7 @@ import UnityPy
 
 
 APP_NAME = "KK修复饰品头发落地"
-APP_VERSION = "1.0"
+APP_VERSION = "1.1"
 ACCESSORY_SCRIPT = "ChaAccessoryComponent"
 RENDERER_TYPES = {"MeshRenderer", "SkinnedMeshRenderer"}
 
@@ -29,6 +29,13 @@ class Repair:
     component_path_id: int
     game_object_name: str
     renderer_path_ids: list[int]
+
+
+@dataclass
+class DynamicBoneCleanup:
+    bundle_name: str
+    component_path_id: int
+    game_object_path_id: int
 
 
 def pointer_id(pointer: dict[str, Any] | None) -> int:
@@ -199,15 +206,76 @@ def unique_output_path(input_path: Path, suffix: str) -> Path:
     return candidate
 
 
-def process_mod(input_path: Path) -> tuple[Path | None, list[Repair], list[str], int]:
+def clean_empty_dynamic_bones(bundle_bytes: bytes, bundle_name: str) -> tuple[bytes, list[DynamicBoneCleanup]]:
+    environment = UnityPy.load(bundle_bytes)
+    if not environment.assets:
+        raise ValueError("未找到可读取的序列化资源文件。")
+    if len(environment.assets) > 1:
+        return bundle_bytes, []
+    objects = {obj.path_id: obj for obj in environment.objects}
+    script_ids = {
+        path_id for path_id, obj in objects.items()
+        if obj.type.name == "MonoScript" and obj.read_typetree().get("m_ClassName") == "DynamicBone"
+    }
+    if not script_ids:
+        return bundle_bytes, []
+
+    hosts = {}
+    for path_id, obj in objects.items():
+        if obj.type.name == "GameObject":
+            hosts[path_id] = obj.read_typetree()
+    component_hosts = {}
+    for host_id, tree in hosts.items():
+        for entry in tree["m_Component"]:
+            component_hosts.setdefault(pointer_id(entry["component"]), []).append(host_id)
+
+    cleanups = []
+    changed_hosts = set()
+    for path_id, obj in objects.items():
+        if obj.type.name != "MonoBehaviour":
+            continue
+        tree = obj.read_typetree()
+        if pointer_id(tree.get("m_Script")) not in script_ids:
+            continue
+        root = tree.get("m_Root")
+        if not isinstance(root, dict) or root.get("m_FileID") != 0 or root.get("m_PathID") != 0:
+            continue
+        host_id = pointer_id(tree.get("m_GameObject"))
+        if not host_id or component_hosts.get(path_id) != [host_id] or "m_Enabled" not in tree:
+            continue
+        host = hosts[host_id]
+        host["m_Component"] = [entry for entry in host["m_Component"] if pointer_id(entry["component"]) != path_id]
+        changed_hosts.add(host_id)
+        tree["m_Enabled"] = 0
+        obj.save_typetree(tree)
+        cleanups.append(DynamicBoneCleanup(bundle_name, path_id, host_id))
+
+    if not cleanups:
+        return bundle_bytes, []
+    for host_id in changed_hosts:
+        objects[host_id].save_typetree(hosts[host_id])
+    saved = environment.file.save(packer="original")
+    verified = {obj.path_id: obj for obj in UnityPy.load(saved).objects}
+    for host_id in changed_hosts:
+        if verified[host_id].read_typetree()["m_Component"] != hosts[host_id]["m_Component"]:
+            raise ValueError(f"写入后的 DynamicBone 宿主组件列表校验失败：{host_id}")
+    for cleanup in cleanups:
+        if verified[cleanup.component_path_id].read_typetree()["m_Enabled"] != 0:
+            raise ValueError(f"写入后的 DynamicBone 禁用状态校验失败：{cleanup.component_path_id}")
+    return saved, cleanups
+
+
+def process_mod(input_path: Path) -> tuple[Path | None, list[Repair | DynamicBoneCleanup], list[str], int]:
     if input_path.suffix.lower() != ".zipmod":
         raise ValueError("只支持 .zipmod 文件。")
     if not input_path.is_file():
         raise FileNotFoundError(f"找不到文件：{input_path}")
 
     output_bytes: dict[str, bytes] = {}
-    repairs: list[Repair] = []
+    renderer_outputs: dict[str, bytes] = {}
+    repairs: list[Repair | DynamicBoneCleanup] = []
     issues: list[str] = []
+    read_failed = False
     bundle_count = 0
 
     with zipfile.ZipFile(input_path, "r") as source:
@@ -227,16 +295,29 @@ def process_mod(input_path: Path) -> tuple[Path | None, list[Repair], list[str],
                 changed, bundle_repairs, bundle_issues = analyze_bundle(contents, entry.filename)
             except Exception as exc:
                 issues.append(f"Bundle {entry.filename} 读取失败：{type(exc).__name__}: {exc}")
+                read_failed = True
                 continue
             if changed is not None:
-                output_bytes[entry.filename] = changed
+                renderer_outputs[entry.filename] = changed
                 repairs.extend(bundle_repairs)
             issues.extend(f"{entry.filename}：{issue}" for issue in bundle_issues)
 
+    if read_failed:
+        return None, [], issues, bundle_count
     if issues:
-        return None, repairs, issues, bundle_count
+        repairs.clear()
+    else:
+        output_bytes.update(renderer_outputs)
+    for entry_name, contents in output_bytes.items():
+        if entry_name.lower().endswith(".unity3d"):
+            try:
+                output_bytes[entry_name], cleanups = clean_empty_dynamic_bones(contents, entry_name)
+            except Exception as exc:
+                issues.append(f"Bundle {entry_name} 清理校验失败：{type(exc).__name__}: {exc}")
+                return None, [], issues, bundle_count
+            repairs.extend(cleanups)
     if not repairs:
-        return None, [], [], bundle_count
+        return None, [], issues, bundle_count
 
     output_path = unique_output_path(input_path, "_修复版_Fixed")
     with tempfile.NamedTemporaryFile(
@@ -254,10 +335,10 @@ def process_mod(input_path: Path) -> tuple[Path | None, list[Repair], list[str],
     if output_path.exists():
         output_path = unique_output_path(input_path, "_修复版_Fixed")
     temporary_path.rename(output_path)
-    return output_path, repairs, [], bundle_count
+    return output_path, repairs, issues, bundle_count
 
 
-def write_report(input_path: Path, output_path: Path | None, repairs: list[Repair], issues: list[str], bundle_count: int) -> Path:
+def write_report(input_path: Path, output_path: Path | None, repairs: list[Repair | DynamicBoneCleanup], issues: list[str], bundle_count: int) -> Path:
     report_path = input_path.with_name(f"{input_path.stem}_修复报告.txt")
     index = 2
     while report_path.exists():
@@ -276,10 +357,14 @@ def write_report(input_path: Path, output_path: Path | None, repairs: list[Repai
                 "修复条目：",
             ]
         )
-        lines.extend(
-            f"- {repair.bundle_name} | {repair.game_object_name} | 组件 PathID {repair.component_path_id} | Renderer {repair.renderer_path_ids}"
-            for repair in repairs
-        )
+        for repair in repairs:
+            if isinstance(repair, Repair):
+                lines.append(f"- {repair.bundle_name} | {repair.game_object_name} | 组件 PathID {repair.component_path_id} | Renderer {repair.renderer_path_ids}")
+            else:
+                lines.append(f"- {repair.bundle_name} | GameObject {repair.game_object_path_id} | 空根 DynamicBone {repair.component_path_id} 已摘除并禁用")
+        if issues:
+            lines.append("Renderer 诊断（本包未改动 Renderer 引用）：")
+            lines.extend(f"- {issue}" for issue in issues)
         lines.append("使用前请停用或移出原包，因为修复包保留相同 MOD GUID。")
         lines.append("本工具只验证资源引用和 ZIP 完整性，最终效果需在 KK/Studio 中确认。")
     elif issues:
@@ -288,7 +373,7 @@ def write_report(input_path: Path, output_path: Path | None, repairs: list[Repai
     else:
         lines.extend(
             [
-                "处理结果：未发现本版本支持的空 Renderer 引用问题，没有生成候选包。",
+                "处理结果：没有发现可安全自动修复或清理的条目，没有生成候选包。",
                 "这不代表 MOD 一定没有其他类型的问题。",
             ]
         )
@@ -314,9 +399,17 @@ def process_one(path_text: str) -> bool:
         for issue in issues:
             print(f"  - {issue}")
     else:
-        print("没有发现本工具支持的空 Renderer 引用问题。")
+        print("没有发现可安全自动修复或清理的条目。")
     print(f"报告：{report_path}")
     return output_path is not None
+
+
+def wait_for_enter(prompt: str) -> None:
+    if sys.stdin.isatty():
+        try:
+            input(prompt)
+        except EOFError:
+            pass
 
 
 def main() -> int:
@@ -324,10 +417,10 @@ def main() -> int:
     if not paths:
         print(f"{APP_NAME} {APP_VERSION}")
         print("把一个或多个 .zipmod 文件拖到本程序图标上即可扫描。")
-        input("按 Enter 退出。")
+        wait_for_enter("按 Enter 退出。")
         return 0
     results = [process_one(path) for path in paths]
-    input("处理结束。按 Enter 关闭窗口。")
+    wait_for_enter("处理结束。按 Enter 关闭窗口。")
     return 0 if all(results) else 1
 
 
